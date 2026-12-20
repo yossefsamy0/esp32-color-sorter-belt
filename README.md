@@ -24,3 +24,6 @@ A two-board color-sorting prototype built with an ESP32-CAM and a regular ESP32.
 
 ## Status
 Working prototype from a college robotics project. Color thresholds may need calibration for your lighting; use `CALIB_MODE` in the camera sketch to print detected colors. Repeated-cycle stability is still being tested.
+
+## 3D Simulation
+An interactive 3D simulation of this prototype is in [`simulation/index.html`](simulation/index.html). Download the repository and open that file in any browser — no internet or installation needed. Drag to rotate the 3D view. It simulates the project logic only and is not connected to real hardware.

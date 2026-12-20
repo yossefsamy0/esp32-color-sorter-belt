@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ESP32 Color Sorter Belt — 3D Simulation</title>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:#0b0f17;color:#e6edf3;min-height:100vh;display:flex;flex-direction:column}
+  header{padding:16px 20px 8px;text-align:center}
+  header h1{font-size:clamp(18px,3.4vw,28px);letter-spacing:.3px}
+  header p{color:#8b98a9;font-size:13px;margin-top:5px}
+  main{flex:1;display:flex;flex-wrap:wrap;gap:14px;padding:12px 16px 18px;max-width:1200px;width:100%;margin:0 auto}
+  #stage{flex:2 1 520px;min-width:min(100%,340px);background:linear-gradient(180deg,#101827,#0d1420);border:1px solid #1f2b3f;border-radius:14px;overflow:hidden;position:relative}
+  canvas{display:block;width:100%;height:520px;touch-action:none;cursor:grab}
+  canvas:active{cursor:grabbing}
+  .hint{position:absolute;left:10px;bottom:8px;font-size:11px;color:#7d8ca3;pointer-events:none}
+  aside{flex:1 1 250px;min-width:min(100%,250px);display:flex;flex-direction:column;gap:12px}
+  .panel{background:#111a2a;border:1px solid #1f2b3f;border-radius:14px;padding:14px}
+  .panel h2{font-size:13px;text-transform:uppercase;letter-spacing:1.2px;color:#8b98a9;margin-bottom:10px}
+  .btns{display:flex;flex-wrap:wrap;gap:8px}
+  button{border:1px solid #2b3b57;background:#182540;color:#e6edf3;padding:9px 13px;border-radius:9px;font-size:14px;cursor:pointer;transition:filter .15s,transform .05s}
+  button:hover{filter:brightness(1.25)} button:active{transform:scale(.97)}
+  button.red{background:#5a1d22;border-color:#8c2f36} button.green{background:#17452c;border-color:#256b45}
+  button.blue{background:#1c3560;border-color:#2f5296} button.primary{background:#14532d;border-color:#22c55e}
+  label{font-size:13px;color:#aebacd;display:flex;justify-content:space-between;margin:12px 0 5px}
+  input[type=range]{width:100%;accent-color:#38bdf8}
+  .stats{display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:14px}
+  .stat{background:#0d1626;border:1px solid #1f2b3f;border-radius:9px;padding:9px 11px}
+  .stat b{display:block;font-size:20px;margin-top:2px}
+  .stat span{color:#8b98a9;font-size:11px;text-transform:uppercase;letter-spacing:.8px}
+  .dot{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+  #log{font-family:ui-monospace,Consolas,monospace;font-size:12px;line-height:1.65;color:#9fd8a8;min-height:118px;white-space:pre-wrap;word-break:break-word}
+  #log .dim{color:#64748f}
+  @media(max-width:640px){canvas{height:400px}}
+</style>
+</head>
+<body>
+<header>
+  <h1>ESP32 Color Sorter Belt — 3D Simulation</h1>
+  <p>Interactive simulation of the prototype logic — not connected to real hardware.</p>
+</header>
+<main>
+  <section id="stage">
+    <canvas id="cv"></canvas>
+    <div class="hint">Drag to rotate view · scroll/pinch not needed</div>
+  </section>
+  <aside>
+    <div class="panel">
+      <h2>Spawn box</h2>
+      <div class="btns">
+        <button class="red" onclick="spawn('R')">■ Red</button>
+        <button class="green" onclick="spawn('G')">■ Green</button>
+        <button class="blue" onclick="spawn('B')">■ Blue</button>
+        <button onclick="spawn()">🎲 Random</button>
+      </div>
+      <div class="btns" style="margin-top:10px">
+        <button class="primary" id="runBtn" onclick="toggleRun()">⏸ Pause</button>
+        <button onclick="resetSim()">↺ Reset</button>
+      </div>
+      <label>Belt speed <span id="speedVal">1.0×</span></label>
+      <input type="range" id="speed" min="0.3" max="2.5" step="0.1" value="1">
+    </div>
+    <div class="panel">
+      <h2>Status</h2>
+      <div class="stats">
+        <div class="stat"><span>Last detection</span><b id="lastDet">—</b></div>
+        <div class="stat"><span>Servo angle</span><b id="servoVal">0°</b></div>
+        <div class="stat"><span><i class="dot" style="background:#e5484d"></i>Red bin</span><b id="cntR">0</b></div>
+        <div class="stat"><span><i class="dot" style="background:#30a46c"></i>Green bin</span><b id="cntG">0</b></div>
+        <div class="stat"><span><i class="dot" style="background:#3e8ef7"></i>Blue bin</span><b id="cntB">0</b></div>
+        <div class="stat"><span>Belt</span><b id="beltVal">RUNNING</b></div>
+      </div>
+    </div>
+    <div class="panel">
+      <h2>Serial log (115200)</h2>
+      <div id="log"></div>
+    </div>
+  </aside>
+</main>
+<script>
+"use strict";
+const cv=document.getElementById('cv'),ctx=cv.getContext('2d');
+let W=0,H=0,DPR=1;
+function resize(){DPR=Math.min(devicePixelRatio||1,2);const r=cv.getBoundingClientRect();W=r.width;H=r.height;cv.width=W*DPR;cv.height=H*DPR;}
+addEventListener('resize',resize);resize();
+
+/* ---------- camera / projection ---------- */
+let yaw=-0.62,pitch=0.92;
+let dragging=false,px=0,py=0;
+cv.addEventListener('pointerdown',e=>{dragging=true;px=e.clientX;py=e.clientY;cv.setPointerCapture(e.pointerId);});
+cv.addEventListener('pointermove',e=>{if(!dragging)return;yaw+=(e.clientX-px)*0.008;pitch+=(e.clientY-py)*0.006;pitch=Math.max(0.25,Math.min(1.35,pitch));px=e.clientX;py=e.clientY;});
+cv.addEventListener('pointerup',()=>dragging=false);
+cv.addEventListener('pointercancel',()=>dragging=false);
+
+function proj(x,y,z){
+  const cy=Math.cos(yaw),sy=Math.sin(yaw),cp=Math.cos(pitch),sp=Math.sin(pitch);
+  const x1=x*cy-y*sy, y1=x*sy+y*cy;
+  const y2=y1*cp-z*sp, z2=y1*sp+z*cp;
+  const s=Math.min(W,H)/8.6;
+  return {x:W/2+x1*s, y:H*0.56-z2*s, d:y2};
+}
+function shade(hex,f){
+  const n=parseInt(hex.slice(1),16);
+  let r=(n>>16)&255,g=(n>>8)&255,b=n&255;
+  r=Math.min(255,Math.round(r*f));g=Math.min(255,Math.round(g*f));b=Math.min(255,Math.round(b*f));
+  return `rgb(${r},${g},${b})`;
+}
+/* draw a cuboid; faces painter-sorted with everything else via queue */
+let queue=[];
+function face(pts,color,alpha){
+  const p=pts.map(q=>proj(q[0],q[1],q[2]));
+  queue.push({p,d:p.reduce((a,q)=>a+q.d,0)/p.length,color,alpha:alpha==null?1:alpha});
+}
+function box(x,y,z,dx,dy,dz,color){
+  const x0=x-dx/2,x1=x+dx/2,y0=y-dy/2,y1=y+dy/2,z0=z,z1=z+dz;
+  face([[x0,y0,z1],[x1,y0,z1],[x1,y1,z1],[x0,y1,z1]],shade(color,1.18));           // top
+  face([[x0,y1,z0],[x1,y1,z0],[x1,y1,z1],[x0,y1,z1]],shade(color,0.82));           // front
+  face([[x0,y0,z0],[x0,y1,z0],[x0,y1,z1],[x0,y0,z1]],shade(color,0.62));           // left
+  face([[x1,y0,z0],[x1,y1,z0],[x1,y1,z1],[x1,y0,z1]],shade(color,0.95));           // right
+  face([[x0,y0,z0],[x1,y0,z0],[x1,y0,z1],[x0,y0,z1]],shade(color,0.5));            // back
+}
+function quad(x,y,z,dx,dy,color,alpha){face([[x-dx/2,y-dy/2,z],[x+dx/2,y-dy/2,z],[x+dx/2,y+dy/2,z],[x-dx/2,y+dy/2,z]],color,alpha);}
+function flush(){
+  queue.sort((a,b)=>b.d-a.d);
+  for(const f of queue){
+    ctx.globalAlpha=f.alpha;ctx.fillStyle=f.color;ctx.beginPath();
+    f.p.forEach((q,i)=>i?ctx.lineTo(q.x,q.y):ctx.moveTo(q.x,q.y));
+    ctx.closePath();ctx.fill();
+    ctx.globalAlpha=Math.min(1,f.alpha+0.15);ctx.strokeStyle='rgba(0,0,0,.28)';ctx.lineWidth=1;ctx.stroke();
+  }
+  ctx.globalAlpha=1;queue=[];
+}
+function label(x,y,z,text,color,size){
+  const p=proj(x,y,z);ctx.fillStyle=color;ctx.font=`bold ${size||14}px system-ui,sans-serif`;
+  ctx.textAlign='center';ctx.textBaseline='middle';
+  ctx.shadowColor='rgba(0,0,0,.7)';ctx.shadowBlur=4;ctx.fillText(text,p.x,p.y);ctx.shadowBlur=0;
+}
+function line(a,b,color,width,alpha){
+  const p=proj(a[0],a[1],a[2]),q=proj(b[0],b[1],b[2]);
+  ctx.globalAlpha=alpha==null?1:alpha;ctx.strokeStyle=color;ctx.lineWidth=width||2;
+  ctx.beginPath();ctx.moveTo(p.x,p.y);ctx.lineTo(q.x,q.y);ctx.stroke();ctx.globalAlpha=1;
+}
+
+/* ---------- simulation state ---------- */
+const COLORS={R:{name:'RED',hex:'#e5484d',angle:30,binY:-1.9},
+              G:{name:'GREEN',hex:'#30a46c',angle:45,binY:0},
+              B:{name:'BLUE',hex:'#3e8ef7',angle:65,binY:1.9}};
+const CAM_X=0.4,BELT_TOP=1.0,END_X=3.4,START_X=-3.9,BIN_X=4.9;
+let boxes=[],counts={R:0,G:0,B:0},running=true,speed=1;
+let servo=0,servoTarget=0,flash=0,beltOffset=0,seq=null,spawnTimer=0;
+const logEl=document.getElementById('log');let logLines=[];
+function log(msg,dim){
+  logLines.push((dim?'<span class="dim">':'')+msg+(dim?'</span>':''));
+  if(logLines.length>7)logLines.shift();
+  logEl.innerHTML=logLines.join('\n');
+}
+function spawn(c){
+  c=c||'RGB'[Math.floor(Math.random()*3)];
+  const last=boxes.filter(b=>b.state==='move').sort((a,b)=>a.x-b.x)[0];
+  const x=last?Math.min(START_X,last.x-1.15):START_X;
+  boxes.push({c,x,y:0,z:BELT_TOP,state:'move',t:0,from:null});
+}
+function toggleRun(){running=!running;document.getElementById('runBtn').textContent=running?'⏸ Pause':'▶ Start';
+  document.getElementById('beltVal').textContent=running?'RUNNING':'PAUSED';}
+function resetSim(){boxes=[];counts={R:0,G:0,B:0};servo=servoTarget=0;seq=null;logLines=[];
+  document.getElementById('lastDet').textContent='—';log('[sim] reset — belt ready',true);updateStats();}
+document.getElementById('speed').addEventListener('input',e=>{speed=+e.target.value;
+  document.getElementById('speedVal').textContent=speed.toFixed(1)+'×';});
+function updateStats(){
+  document.getElementById('cntR').textContent=counts.R;
+  document.getElementById('cntG').textContent=counts.G;
+  document.getElementById('cntB').textContent=counts.B;
+  document.getElementById('servoVal').textContent=Math.round(servo)+'°';
+}
+
+function startSort(b){
+  seq={box:b,phase:'detect',t:0};flash=1;
+  document.getElementById('lastDet').textContent=b.c+' · '+COLORS[b.c].name;
+  log(`[CAM] color=${COLORS[b.c].name} -> '${b.c}'`);
+  log('[CTRL] belt STOP, servo -> '+COLORS[b.c].angle+'°',true);
+}
+function step(dt){
+  if(!running)return;
+  const v=1.05*speed;
+  spawnTimer-=dt;
+  if(spawnTimer<=0&&boxes.filter(b=>b.state==='move').length<3){spawn();spawnTimer=3.2/speed;}
+  flash=Math.max(0,flash-dt*2.2);
+  // servo easing
+  servo+=(servoTarget-servo)*Math.min(1,dt*7);
+  if(Math.abs(servoTarget-servo)<0.2)servo=servoTarget;
+
+  if(seq){
+    seq.t+=dt;const b=seq.box;
+    if(seq.phase==='detect'&&seq.t>0.55){seq.phase='servo';seq.t=0;servoTarget=COLORS[b.c].angle;}
+    else if(seq.phase==='servo'&&seq.t>0.55){seq.phase='divert';seq.t=0;b.state='divert';b.from={x:b.x,y:b.y,z:b.z};
+      log('[CTRL] divert -> '+COLORS[b.c].name+' bin',true);}
+    else if(seq.phase==='divert'){
+      const k=Math.min(1,seq.t/0.85),e=k*k*(3-2*k);
+      b.x=b.from.x+(BIN_X-b.from.x)*e;
+      b.y=b.from.y+(COLORS[b.c].binY-b.from.y)*e;
+      b.z=b.from.z+Math.sin(k*Math.PI)*0.85-(k*k)*0.25;
+      if(k>=1){b.state='binned';b.z=0.55+Math.min(counts[b.c],4)*0.16;counts[b.c]++;updateStats();
+        log(`[CTRL] sorted ${b.c} · total R:${counts.R} G:${counts.G} B:${counts.B}`);
+        seq.phase='return';seq.t=0;servoTarget=0;}
+    }
+    else if(seq.phase==='return'&&seq.t>0.5){seq=null;log('[CTRL] servo -> 0° idle, belt RUN',true);}
+    return; // belt paused during whole sort sequence
+  }
+  beltOffset=(beltOffset+v*dt)%0.55;
+  for(const b of boxes){
+    if(b.state!=='move')continue;
+    b.x+=v*dt;
+    if(b.x>=CAM_X&&!b.seen){b.x=CAM_X;b.seen=true;startSort(b);break;}
+    if(b.x>END_X+0.6)b.x=START_X; // safety recycle (should not happen)
+  }
+}
+
+/* ---------- scene ---------- */
+function draw(){
+  ctx.clearRect(0,0,W,H);
+  // floor
+  quad(0.4,0,-0.02,13.5,8.6,'#131d2e');
+  for(let i=-6;i<=6;i++)line([i,-4.2,0],[i,4.2,0],'rgba(90,120,170,.14)',1);
+  for(let i=-4;i<=4;i++)line([-6.2,i,0],[7,i,0],'rgba(90,120,170,.14)',1);
+
+  // belt frame + legs
+  box(-0.1,0,0.72,7.9,1.7,0.28,'#2b3a52');
+  for(const lx of[-3.6,-1.2,1.2,3.4])for(const ly of[-0.68,0.68])box(lx,ly,0,0.16,0.16,0.74,'#1d293e');
+  // belt surface + animated stripes + rollers
+  quad(-0.1,0,BELT_TOP,7.7,1.45,'#1a2233');
+  for(let i=0;i<15;i++){
+    const x=-3.95+((i*0.55+beltOffset)%7.7);
+    quad(x,0,BELT_TOP+0.012,0.2,1.45,'#33456a');
+  }
+  for(let i=0;i<8;i++)box(-3.6+i*1.02,0,0.86,0.22,1.62,0.14,'#46587a');
+  box(-0.1,-0.88,0.95,7.9,0.1,0.34,'#3b4f74');
+  box(-0.1, 0.88,0.95,7.9,0.1,0.34,'#3b4f74');
+  label(-3.9,-1.25,0.55,'IN','#7d8ca3',12);
+
+  // gantry + ESP32-CAM
+  box(CAM_X,-1.05,0,0.18,0.18,2.9,'#51648c');
+  box(CAM_X, 1.05,0,0.18,0.18,2.9,'#51648c');
+  box(CAM_X,0,2.78,0.24,2.35,0.2,'#61779f');
+  box(CAM_X,0,2.38,0.52,0.62,0.4,'#20242c');            // camera body
+  box(CAM_X,0,2.16,0.3,0.3,0.24,'#0c0e12');              // lens housing
+  quad(CAM_X,0,BELT_TOP+0.02,1.15,1.4,flash>0.05?'#fff3b0':'#38bdf8',flash>0.05?0.75:0.2); // detection zone
+  for(const s of[-1,1])for(const t of[-1,1])
+    line([CAM_X,0,2.16],[CAM_X+s*0.57,t*0.7,BELT_TOP+0.02],'#38bdf8',1.4,0.35+flash*0.5);
+  if(flash>0.05)quad(CAM_X,0,BELT_TOP+0.03,1.7,1.9,'#ffffff',flash*0.35);
+
+  // servo + sorting arm at belt end
+  box(END_X+0.35,-1.25,0,0.2,0.2,1.0,'#1d293e');
+  box(END_X+0.35,-1.25,1.0,0.55,0.55,0.42,'#7c4a12');   // servo body
+  const a=(servo-90)*Math.PI/180,ax=END_X+0.35,ay=-1.25;
+  const tipX=ax+Math.cos(a)*1.75,tipY=ay-Math.sin(a)*1.75;
+  // arm as series of small boxes so it renders in 3D queue
+  for(let i=0;i<=8;i++){
+    const k=i/8;box(ax+(tipX-ax)*k,ay+(tipY-ay)*k,1.42,0.34,0.34,0.12,'#f5a623');
+  }
+  box(tipX,tipY,1.2,0.5,0.5,0.5,'#d9820f');              // pusher paddle
+
+  // bins
+  for(const c of['R','G','B']){
+    const y=COLORS[c].binY,hex=COLORS[c].hex;
+    box(BIN_X,y,0,1.25,1.25,0.14,hex);
+    box(BIN_X-0.58,y,0,0.1,1.25,0.85,hex);box(BIN_X+0.58,y,0,0.1,1.25,0.85,hex);
+    box(BIN_X,y-0.58,0,1.25,0.1,0.85,hex);box(BIN_X,y+0.58,0,1.25,0.1,0.85,hex);
+    quad(BIN_X,y,0.16,1.05,1.05,'#0d1420',0.85);
+  }
+
+  // boxes
+  for(const b of boxes)box(b.x,b.y,b.z,0.62,0.62,0.62,COLORS[b.c].hex);
+  flush();
+
+  // labels on top
+  label(CAM_X,0,3.3,'ESP32-CAM','#bcd3f5',14);
+  label(CAM_X,-1.55,1.5,'DETECT','#38bdf8',11);
+  label(ax,ay-0.75,1.75,'SERVO '+Math.round(servo)+'°','#f5c26b',13);
+  for(const c of['R','G','B'])
+    label(BIN_X,COLORS[c].binY,1.25,COLORS[c].name+' · '+counts[c],COLORS[c].hex,15);
+  if(seq)label(seq.box.x,seq.box.y,seq.box.z+1.05,seq.box.c,'#ffffff',26);
+  updateStats();
+}
+
+let last=performance.now();
+function frame(now){
+  const dt=Math.min(0.05,(now-last)/1000);last=now;
+  step(dt);draw();
+  requestAnimationFrame(frame);
+}
+log('[sim] ESP32-CAM ready · flash ON',true);
+log('[CTRL] Belt_ESP32 AP up · port 5000',true);
+spawn('R');spawn('G');spawn('B');
+boxes.forEach((b,i)=>b.x=START_X+i*1.25);
+updateStats();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
